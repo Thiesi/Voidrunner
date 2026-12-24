@@ -52,6 +52,10 @@ if nothing had been flown since. The record that was written last is the true
 one, and it is always the one that says fewer, so the allowance is the lesser
 of the two. Neither career ever writes the other's file.
 
+A month that has ended still counts. Jumps flown in November's Regatta on its
+last day are gone on 1 December as well: when the door opens, the caller's own
+career takes over the strictest record of any Regatta career they have.
+
 ## The same galaxy on every board
 
 A galaxy is made from one number, the career's seed: systems, links,
