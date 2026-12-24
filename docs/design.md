@@ -2044,8 +2044,13 @@ of it and reads the other's (`World.flight_sibling`); the allowance is the
 lesser of the two, which is always the one written last, since a record read
 later says what would be left had nothing been flown since. Neither career
 writes the other's file, so no save is ever written for a career that is not
-being flown. Before the Regatta career is opened in a session its record is
-read from its file without opening the career (`peek_flight`).
+being flown. When the door is launched, the records of all the caller's
+Regatta careers are read from their files without opening the careers
+(`regatta_flights`, `peek_flight`), and the caller's own career, which is
+being opened anyway, takes over the strictest (`settle_flight`). Every month's
+is read, not only this month's: the last jumps of November are in November's
+file, and on 1 December nothing else says they were flown (#125). The same
+holds where a SysOp has switched the Regatta off since.
 
 The galaxy is the month's: its seed follows from the month alone
 (`regatta_seed`), and a save that claims a Regatta month with another seed is

@@ -93,7 +93,7 @@ import time
 import unicodedata
 import weakref
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7083,13 +7083,32 @@ def flight_left(world: "World") -> int | None:
     # what was left when it was last written, as if nothing had been flown
     # since; the one that was written last is the true one, and it is always
     # the one that says fewer.
-    records = [record for record in (world.save.flight, world.flight_sibling() if world.flight_sibling else None)
-               if record]
-    if not records:
-        return per_day
-    today = world.flight_clock()
-    return min(min(per_day * FLIGHT_BANK_DAYS, record["left"] + max(0, today - record["day"]) * per_day)
-               for record in records)
+    records = _flight_records(world)
+    return min(_flight_reckoned(world, record) for record in records) if records else per_day
+
+
+def _flight_records(world: "World") -> list[dict]:
+    """The records of the allowance this career knows: its own and its sibling's."""
+    return [record for record in (world.save.flight, world.flight_sibling() if world.flight_sibling else None)
+            if record]
+
+
+def _flight_reckoned(world: "World", record: dict) -> int:
+    """What `record` alone would leave the caller today."""
+    earned = max(0, world.flight_clock() - record["day"]) * world.flight_per_day
+    return min(world.flight_per_day * FLIGHT_BANK_DAYS, record["left"] + earned)
+
+
+def settle_flight(world: "World", others: Iterable[dict] = ()) -> None:
+    """Make this career's own record the strictest of those it knows and
+    `others`. Called before a record stops being read: a Regatta career's file
+    is not opened again once its month is over, and what was flown in it on the
+    last day was still flown (#125)."""
+    if not world.flight_per_day or world.flight_clock is None:
+        return
+    records = _flight_records(world) + [record for record in others if record]
+    if records:
+        world.save.flight = dict(min(records, key=lambda record: (_flight_reckoned(world, record), -record["day"])))
 
 
 def spend_jump(world: "World") -> None:
@@ -7099,8 +7118,7 @@ def spend_jump(world: "World") -> None:
     if left is None:
         return
     today = world.flight_clock()
-    seen = [record["day"] for record in (world.save.flight, world.flight_sibling() if world.flight_sibling else None)
-            if record]
+    seen = [record["day"] for record in _flight_records(world)]
     world.save.flight = {"day": max([today, *seen]), "left": max(0, left - 1)}
 
 
@@ -7256,6 +7274,17 @@ def peek_flight(save_dir: Path, user_id: int) -> dict:
             and all(type(record[key]) is int and record[key] >= 0 for key in record)):
         return record
     return {}
+
+
+def regatta_flights(save_dir: Path, user_id: int) -> list[dict]:
+    """The flight records of every Regatta career this caller has on disk. Not
+    only this month's: on the first of a month the last jumps may be in the one
+    before, and a SysOp may have switched the Regatta off since (#125)."""
+    try:
+        months = [entry.name for entry in (save_dir / REGATTA_DIR).iterdir() if regatta_month_valid(entry.name)]
+    except OSError:
+        return []  # no Regatta was ever flown here
+    return [record for month in months if (record := peek_flight(regatta_dir(save_dir, month), user_id))]
 
 
 def dispatch_setting() -> str:
@@ -18812,7 +18841,10 @@ def enter_regatta(p: Palette, home: World, home_dir: Path, user_id: int) -> Worl
     world = World(save, checkpoint=lambda current: persist(current, target, user_id))
     world.dispatch_clock = home.dispatch_clock
     world.flight_clock, world.flight_per_day = home.flight_clock, home.flight_per_day
-    # One allowance, two records of it: each career reads the other's.
+    # One allowance, two records of it: each career reads the other's. The
+    # caller's own first takes over what a Regatta career flown earlier in this
+    # session recorded, which may be last month's.
+    settle_flight(home)
     world.flight_sibling = lambda: home.save.flight
     home.flight_sibling = lambda: world.save.flight
     world.checkpoint()
@@ -21124,11 +21156,9 @@ def _run_game(info: dict) -> int:
         world = World(save, checkpoint=lambda current: persist(current, save_dir, user_id))
         world.dispatch_clock = dispatch_day
         world.flight_clock, world.flight_per_day = flight_day, flight_setting()
-        if (month := regatta_month()) is not None:
-            # The allowance is the caller's: what their Regatta career last
-            # recorded of it counts here before that career is ever opened.
-            recorded = peek_flight(regatta_dir(save_dir, month), user_id)
-            world.flight_sibling = lambda: recorded
+        # The allowance is the caller's: what their Regatta careers last recorded
+        # of it counts here before one is ever opened, and after its month.
+        settle_flight(world, regatta_flights(save_dir, user_id))
         set_canopy_world(world)
         world.checkpoint()  # the launch tick prepares the station this career opens at
         # After that tick, never before: it is where a career first opened by

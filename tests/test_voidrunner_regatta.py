@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 
 import pytest
 
@@ -148,6 +149,83 @@ def test_the_door_reads_the_other_careers_record_without_opening_it(tmp_path, no
     (tmp_path / "78.json").write_text("not json", encoding="utf-8")
     (tmp_path / "79.json").write_text(json.dumps({"flight": {"day": -1, "left": 3}}), encoding="utf-8")
     assert vr.peek_flight(tmp_path, 78) == {} and vr.peek_flight(tmp_path, 79) == {}
+
+
+def _flown_out(tmp_path, monkeypatch):
+    """The caller of #125: one jump in their own career on the last day of
+    November with 24 to fly, and the other 23 in November's Regatta."""
+    own = _own(tmp_path)
+    own.save.flight = {"day": 1000, "left": 24}
+    vr.spend_jump(own)
+    own.commit()
+    monkeypatch.setattr(vr, "confirm", lambda prompt, p, **kw: True)
+    with contextlib.redirect_stdout(io.StringIO()):
+        regatta = vr.enter_regatta(vr.Palette(False), own, tmp_path, 77)
+    for _ in range(23):
+        vr.spend_jump(regatta)
+    regatta.commit()
+    assert own.save.flight == {"day": 1000, "left": 23} and vr.flight_left(own) == 0
+    return own
+
+
+def test_jumps_flown_in_last_months_regatta_stay_flown_when_the_door_is_opened_again(tmp_path, monkeypatch, november):
+    _flown_out(tmp_path, monkeypatch)
+    (tmp_path / "regatta" / "notes").mkdir()                     # not a month: not read
+    assert vr.regatta_flights(tmp_path, 77) == [{"day": 1000, "left": 0}]
+    assert vr.regatta_flights(tmp_path, 78) == [] and vr.regatta_flights(tmp_path / "none", 77) == []
+    own = _world_with_seed(42)
+    own.save.flight = vr.peek_flight(tmp_path, 77)
+    own.flight_clock, own.flight_per_day = (lambda: 1001), 12
+    assert vr.flight_left(own) == 24                             # what its own record says, and #125 was
+    vr.settle_flight(own, vr.regatta_flights(tmp_path, 77))
+    assert vr.flight_left(own) == 12 and own.save.flight == {"day": 1000, "left": 0}
+
+
+def test_jumps_stay_flown_when_the_month_turns_in_an_open_session(tmp_path, monkeypatch, november):
+    own = _flown_out(tmp_path, monkeypatch)
+    monkeypatch.setenv("DOOR_REGATTA", "2026-12")
+    own.flight_clock = lambda: 1001
+    with contextlib.redirect_stdout(io.StringIO()):
+        december = vr.enter_regatta(vr.Palette(False), own, tmp_path, 77)
+    assert december.save.regatta == "2026-12" and vr.flight_left(december) == vr.flight_left(own) == 12
+
+
+def test_settling_keeps_the_strictest_record_and_leaves_an_unrationed_career_alone():
+    world = _world_with_seed(42)
+    world.save.flight = {"day": 1000, "left": 5}
+    vr.settle_flight(world, [{"day": 1000, "left": 0}])
+    assert world.save.flight == {"day": 1000, "left": 5}         # no limit on jumps: nothing to settle
+    world.flight_clock, world.flight_per_day = (lambda: 1001), 12
+    vr.settle_flight(world, [{"day": 1000, "left": 9}, {"day": 960, "left": 0}, {}])
+    assert world.save.flight == {"day": 1000, "left": 5}         # its own is the strictest
+    vr.settle_flight(world, [{"day": 1001, "left": 16}])
+    assert world.save.flight == {"day": 1001, "left": 16}
+    world.save.flight = {}
+    vr.settle_flight(world)
+    assert world.save.flight == {} and vr.flight_left(world) == 12
+
+
+@pytest.mark.parametrize("regatta_now", ["2026-12", "0"])        # the month turned, or the SysOp switched it off
+def test_the_real_door_counts_what_was_flown_in_a_regatta_that_is_over(tmp_path, monkeypatch, november, regatta_now):
+    last_day = date(2026, 11, 30).toordinal()
+    own = _own(tmp_path)
+    own.save.flight = {"day": last_day, "left": 23}
+    own.commit()
+    regatta = vr.World(vr.new_regatta_career(own.save, MONTH))
+    regatta.save.flight = {"day": last_day, "left": 0}
+    vr.persist(regatta, vr.regatta_dir(tmp_path, MONTH), 77)
+    before = (vr.regatta_dir(tmp_path, MONTH) / "77.json").read_bytes()
+    info = tmp_path / "door_info.json"
+    info.write_text(json.dumps({"user_id": 77, "handle": "Tester", "terminal_width": 80, "terminal_height": 24}),
+                    encoding="utf-8")
+    env = dict(os.environ, VOIDRUNNER_SAVE_DIR=str(tmp_path), NETBBS_DOOR_INFO=str(info),
+               DOOR_REGATTA=regatta_now, DOOR_JUMPS="12", DOOR_JUMPS_DAY="2026-12-01")
+    result = subprocess.run([sys.executable, str(_VOIDRUNNER_PATH)], input=b"Q", capture_output=True, env=env, timeout=90)
+    shown = " ".join(plain_bytes(result.stdout).decode("utf-8", "replace").split())
+    assert result.returncode == 0 and not result.stderr
+    assert "Jumps 12" in shown and "Jumps 24" not in shown
+    assert vr.peek_flight(tmp_path, 77) == {"day": last_day, "left": 0}
+    assert (vr.regatta_dir(tmp_path, MONTH) / "77.json").read_bytes() == before   # only the career being opened is written
 
 
 # --- what a career is worth, and the table ------------------------------------------------
